@@ -485,11 +485,13 @@ class NavView(QGraphicsView):
         p = self.mapToScene(*self._event_pos(e))
         v = (p.x() - self.drag_start[0], p.y() - self.drag_start[1])
         mag = sqrt(pow(v[0], 2) + pow(v[1], 2))
-        if mag > 0:
-            v = (v[0]/mag, v[1]/mag)  # Normalize diff vector
-        else:
-            # A click without dragging carries no direction; default to +x.
-            v = (1.0, 0.0)
+        if mag == 0:
+            # A click without dragging carries no orientation; treat it as
+            # invalid and let the caller skip publishing. The mode stays armed
+            # so a stray click doesn't cancel the operation.
+            self.drag_start = None
+            return None
+        v = (v[0]/mag, v[1]/mag)  # Normalize diff vector
         u = (-v[1], v[0])  # Project diff vector to mirrored map
 
         if self.last_path:
@@ -523,7 +525,10 @@ class NavView(QGraphicsView):
 
     def mouseReleaseEvent(self, e):
         if self._goal_mode:
-            map_p, quat = self.draw_position(e)
+            result = self.draw_position(e)
+            if result is None:
+                return  # No drag direction; stay armed for another try
+            map_p, quat = result
             self.goal_mode()  # Disable goal_mode and enable dragging/scrolling again
 
             msg = PoseStamped()
@@ -538,7 +543,10 @@ class NavView(QGraphicsView):
             self._goal_pub.publish(msg)
 
         elif self._pose_mode:
-            map_p, quat = self.draw_position(e)
+            result = self.draw_position(e)
+            if result is None:
+                return  # No drag direction; stay armed for another try
+            map_p, quat = result
             self.pose_mode()  # Disable pose_mode and enable dragging/scrolling again
 
             msg = PoseWithCovarianceStamped()
