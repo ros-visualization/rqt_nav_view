@@ -482,6 +482,10 @@ class NavView(QGraphicsView):
         return int(pos.x()), int(pos.y())
 
     def draw_position(self, e):
+        if self.drag_start is None:
+            # Release without a recorded press point (e.g. the mode was armed
+            # mid-drag); nothing to publish.
+            return None
         p = self.mapToScene(*self._event_pos(e))
         v = (p.x() - self.drag_start[0], p.y() - self.drag_start[1])
         mag = sqrt(pow(v[0], 2) + pow(v[1], 2))
