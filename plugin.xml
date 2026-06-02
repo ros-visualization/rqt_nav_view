@@ -1,4 +1,4 @@
-<library path="src">
+<library path="rqt_nav_view">
   <class name="NavigationView" type="rqt_nav_view.nav_view_plugin.NavViewPlugin" base_class_type="rqt_gui_py::Plugin">
     <description>
     Display for navigation.

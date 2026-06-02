@@ -9,6 +9,7 @@
   <maintainer email="ablasdel@gmail.com">Aaron Blasdel</maintainer>
   <maintainer email="MatthijsBurgh@outlook.com">Matthijs van der Burgh</maintainer>
   <maintainer email="srishtidhm@gmail.com">Srishti Dhamija</maintainer>
+  <maintainer email="acordero@honurobotics.com">Alejandro Hernandez Cordero</maintainer>
 
   <license>BSD</license>
 
@@ -18,21 +19,22 @@
 
   <author>Ze'ev Klapow</author>
 
-  <buildtool_depend>catkin</buildtool_depend>
-  <buildtool_depend condition="$ROS_PYTHON_VERSION == 2">python-setuptools</buildtool_depend>
-  <buildtool_depend condition="$ROS_PYTHON_VERSION == 3">python3-setuptools</buildtool_depend>
+  <buildtool_depend>ament_python</buildtool_depend>
 
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
-  <exec_depend version_gte="0.2.19">python_qt_binding</exec_depend>
+  <exec_depend>python_qt_binding</exec_depend>
   <exec_depend>qt_gui</exec_depend>
-  <exec_depend>rospy</exec_depend>
+  <exec_depend>rclpy</exec_depend>
   <exec_depend>rqt_gui</exec_depend>
   <exec_depend>rqt_gui_py</exec_depend>
   <exec_depend>rqt_py_common</exec_depend>
-  <exec_depend>tf</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>tf2_geometry_msgs</exec_depend>
+  <exec_depend>tf_transformations</exec_depend>
 
   <export>
+    <build_type>ament_python</build_type>
     <rqt_gui plugin="${prefix}/plugin.xml" />
   </export>
 

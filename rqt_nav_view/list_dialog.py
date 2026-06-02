@@ -66,14 +66,14 @@ class ListDialog(QDialog):
         for item in items:
             w_item = QListWidgetItem()
             w_item.setText(item[0])
-            w_item.setFlags(w_item.flags() | Qt.ItemIsUserCheckable)
-            w_item.setCheckState(Qt.Checked if item[1] else Qt.Unchecked)
+            w_item.setFlags(w_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            w_item.setCheckState(Qt.CheckState.Checked if item[1] else Qt.CheckState.Unchecked)
             self._list_widget.addItem(w_item)
         self._list_widget.setMinimumWidth(self._list_widget.sizeHintForColumn(0) + 5)
 
     @staticmethod
     def highlight_checked(item):
-        if item.checkState() == Qt.Checked:
+        if item.checkState() == Qt.CheckState.Checked:
             item.setBackground(QColor("#ffffb2"))
         else:
             item.setBackground(QColor("#ffffff"))
@@ -82,11 +82,11 @@ class ListDialog(QDialog):
         self.selected_items = []
         for i in range(len(self._list_widget)):
             item = self._list_widget.item(i)
-            if item.checkState() == Qt.Checked:
+            if item.checkState() == Qt.CheckState.Checked:
                 self.selected_items.append(item.text())
 
         self.accept()
 
     def exec_(self):
-        error_code = super(ListDialog, self).exec_()
+        error_code = super(ListDialog, self).exec()
         return self.selected_items, error_code

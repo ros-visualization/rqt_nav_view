@@ -30,19 +30,24 @@
 # ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-import rospy
-import tf
-from tf.transformations import quaternion_from_euler
-import rostopic
-
-import numpy
 import random
 from math import sqrt, atan2
+
+import numpy
+
+from rclpy.duration import Duration
+from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
+
+import tf2_ros
+# tf2_geometry_msgs registers the transform methods for geometry_msgs types
+# (PoseStamped, PointStamped) on the tf2 Buffer; the import has the side effect.
+import tf2_geometry_msgs  # noqa: F401
+from tf_transformations import quaternion_from_euler
 
 from nav_msgs.msg import OccupancyGrid, Path
 from geometry_msgs.msg import PolygonStamped, PointStamped, PoseWithCovarianceStamped, PoseStamped
 
-from python_qt_binding.QtCore import Signal, Slot, QPointF, qWarning, Qt
+from python_qt_binding.QtCore import Signal, QPointF, qWarning, Qt
 from python_qt_binding.QtGui import QPixmap, QImage, QPainterPath, QPen, QPolygonF, QColor, qRgb, QTransform
 from python_qt_binding.QtWidgets import QWidget, QGraphicsView, QGraphicsScene, QVBoxLayout, QHBoxLayout, QPushButton, \
     QInputDialog
@@ -62,6 +67,17 @@ def accepted_topic(topic):
         return False
 
 
+def find_topics_by_type(node, topic_type):
+    """
+    Return the sorted list of topic names whose type matches ``topic_type``.
+
+    :param node: rclpy node used to query the graph
+    :param topic_type: fully qualified type string, e.g. ``nav_msgs/msg/Path``
+    """
+    return sorted(name for name, types in node.get_topic_names_and_types()
+                  if topic_type in types)
+
+
 class PathInfo(object):
     def __init__(self, name=None):
         self.color = None
@@ -74,13 +90,14 @@ class PathInfo(object):
 
 class NavViewWidget(QWidget):
 
-    def __init__(self, map_topic='/map', paths=None, polygons=None):
+    def __init__(self, node, map_topic='/map', paths=None, polygons=None):
         super(NavViewWidget, self).__init__()
         if paths is None:
             paths = ['/move_base/NavFn/plan', '/move_base/TrajectoryPlannerROS/local_plan']
         if polygons is None:
             polygons = ['/move_base/local_costmap/robot_footprint']
 
+        self._node = node
         self._layout = QVBoxLayout()
         self._button_layout = QHBoxLayout()
 
@@ -90,7 +107,8 @@ class NavViewWidget(QWidget):
         self.paths = paths
         self.polygons = polygons
         self.map_topic = map_topic
-        self._tf = tf.TransformListener()
+        self._tf_buffer = tf2_ros.Buffer()
+        self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self._node)
 
         self._set_pose = QPushButton('Set Pose')
         self._set_goal = QPushButton('Set Goal')
@@ -107,7 +125,8 @@ class NavViewWidget(QWidget):
     def new_nav_view(self):
         if self._nav_view:
             self._nav_view.close()
-        self._nav_view = NavView(self.map_topic, self.paths, self.polygons, tf_listener=self._tf, parent=self)
+        self._nav_view = NavView(self._node, self.map_topic, self.paths, self.polygons,
+                                 tf_buffer=self._tf_buffer, parent=self)
         self._set_pose.clicked.connect(self._nav_view.pose_mode)
         self._set_goal.clicked.connect(self._nav_view.goal_mode)
         self._layout.addWidget(self._nav_view)
@@ -119,7 +138,7 @@ class NavViewWidget(QWidget):
                          'len(event.source().selectedItems()) == 0')
                 return
             item = e.source().selectedItems()[0]
-            topic_name = item.data(0, Qt.UserRole)
+            topic_name = item.data(0, Qt.ItemDataRole.UserRole)
             if topic_name is None:
                 qWarning('NavView.dragEnterEvent(): not hasattr(item, ros_topic_name_)')
                 return
@@ -135,7 +154,7 @@ class NavViewWidget(QWidget):
             topic_name = str(e.mimeData().text())
         else:
             dropped_item = e.source().selectedItems()[0]
-            topic_name = str(dropped_item.data(0, Qt.UserRole))
+            topic_name = str(dropped_item.data(0, Qt.ItemDataRole.UserRole))
 
         topic_type, array = get_field_type(topic_name)
         if not array:
@@ -179,7 +198,7 @@ class NavViewWidget(QWidget):
         Callback when the configuration button is clicked
         """
         changed = False
-        map_topics = sorted(rostopic.find_by_type('nav_msgs/OccupancyGrid'))
+        map_topics = find_topics_by_type(self._node, 'nav_msgs/msg/OccupancyGrid')
         try:
             index = map_topics.index(self.map_topic)
         except ValueError:
@@ -192,7 +211,7 @@ class NavViewWidget(QWidget):
             self.map_topic = map_topic
 
         # Paths
-        path_topics = sorted(rostopic.find_by_type('nav_msgs/Path'))
+        path_topics = find_topics_by_type(self._node, 'nav_msgs/msg/Path')
         path_topics = [(topic, topic in self.paths) for topic in path_topics]
         dialog = ListDialog("Select path topic(s)", path_topics, self)
         paths, ok = dialog.exec_()
@@ -206,7 +225,7 @@ class NavViewWidget(QWidget):
                 changed = True
 
         # Polygons
-        polygon_topics = sorted(rostopic.find_by_type('geometry_msgs/PolygonStamped'))
+        polygon_topics = find_topics_by_type(self._node, 'geometry_msgs/msg/PolygonStamped')
         polygon_topics = [(topic, topic in self.polygons) for topic in polygon_topics]
         dialog = ListDialog("Select polygon topic(s)", polygon_topics, self)
         polygons, ok = dialog.exec_()
@@ -220,7 +239,7 @@ class NavViewWidget(QWidget):
                 changed = True
 
         if changed:
-            rospy.logdebug("New configuration is different, creating a new nav_view")
+            self._node.get_logger().debug("New configuration is different, creating a new nav_view")
             self.new_nav_view()
 
 
@@ -229,15 +248,17 @@ class NavView(QGraphicsView):
     path_changed = Signal(str)
     polygon_changed = Signal(str)
 
-    def __init__(self, map_topic='/map', paths=None, polygons=None, tf_listener=None, parent=None):
+    def __init__(self, node, map_topic='/map', paths=None, polygons=None, tf_buffer=None, parent=None):
         super(NavView, self).__init__()
         if paths is None:
             paths = ['/move_base/SBPLLatticePlanner/plan', '/move_base/TrajectoryPlannerROS/local_plan']
         if polygons is None:
             polygons = ['/move_base/local_costmap/robot_footprint']
-        if tf_listener is None:
-            tf_listener = tf.TransformListener()
+        if tf_buffer is None:
+            tf_buffer = tf2_ros.Buffer()
+            self._tf_listener = tf2_ros.TransformListener(tf_buffer, node)
 
+        self._node = node
         self._parent = parent
 
         self._pose_mode = False
@@ -249,7 +270,7 @@ class NavView(QGraphicsView):
         self.destroyed.connect(self.close)
 
         # ScrollHandDrag
-        self.setDragMode(QGraphicsView.ScrollHandDrag)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
 
         self._map = None
         self._map_hash = None
@@ -271,8 +292,16 @@ class NavView(QGraphicsView):
 
         self._scene = QGraphicsScene()
 
-        self._tf = tf_listener
-        self.map_sub = rospy.Subscriber(map_topic, OccupancyGrid, self.map_cb)
+        self._tf = tf_buffer
+
+        # The map is published with a transient local (latched) durability, so
+        # match it to receive the last published map on subscription.
+        map_qos = QoSProfile(
+            depth=1,
+            history=QoSHistoryPolicy.KEEP_LAST,
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+        self.map_sub = self._node.create_subscription(OccupancyGrid, map_topic, self.map_cb, map_qos)
 
         for path in paths:
             self.add_path(path)
@@ -280,12 +309,8 @@ class NavView(QGraphicsView):
         for poly in polygons:
             self.add_polygon(poly)
 
-        try:
-            self._pose_pub = rospy.Publisher('/initialpose', PoseWithCovarianceStamped, queue_size=100)
-            self._goal_pub = rospy.Publisher('/move_base_simple/goal', PoseStamped, queue_size=100)
-        except TypeError:
-            self._pose_pub = rospy.Publisher('/initialpose', PoseWithCovarianceStamped)
-            self._goal_pub = rospy.Publisher('/move_base_simple/goal', PoseStamped)
+        self._pose_pub = self._node.create_publisher(PoseWithCovarianceStamped, '/initialpose', 100)
+        self._goal_pub = self._node.create_publisher(PoseStamped, '/goal_pose', 100)
 
         self.setScene(self._scene)
 
@@ -321,9 +346,9 @@ class NavView(QGraphicsView):
             self.scale(0.85, 0.85)
 
     def map_cb(self, msg):
-        map_hash = hash(msg.data)
+        map_hash = hash(tuple(msg.data))
         if map_hash == self._map_hash:
-            rospy.logdebug("Skipping map cb, because the map is the same")
+            self._node.get_logger().debug("Skipping map cb, because the map is the same")
             return
 
         self._map_hash = map_hash
@@ -334,15 +359,16 @@ class NavView(QGraphicsView):
         self.map_origin = msg.info.origin
         self.frame_id = msg.header.frame_id
 
-        a = numpy.array(msg.data, dtype=numpy.uint8, copy=False, order='C')
+        a = numpy.array(msg.data, dtype=numpy.uint8, order='C')
         a = a.reshape((self.map_height, self.map_width))
         if self.map_width % 4:
             e = numpy.empty((self.map_height, 4 - self.map_width % 4), dtype=a.dtype, order='C')
             a = numpy.append(a, e, axis=1)
-        image = QImage(a.reshape((a.shape[0] * a.shape[1])), self.map_width, self.map_height, QImage.Format_Indexed8)
+        image = QImage(a.reshape((a.shape[0] * a.shape[1])), self.map_width, self.map_height,
+                       QImage.Format.Format_Indexed8)
 
         for i in reversed(range(101)):
-            image.setColor(100 - i, qRgb(i * 2.55, i * 2.55, i * 2.55))
+            image.setColor(100 - i, qRgb(int(i * 2.55), int(i * 2.55), int(i * 2.55)))
         image.setColor(101, qRgb(255, 0, 0))  # not used indices
         image.setColor(255, qRgb(200, 200, 200))  # color for unknown value -1
         self._map = image
@@ -361,10 +387,10 @@ class NavView(QGraphicsView):
             # Transform everything in to the map frame
             if not (msg.header.frame_id == self.frame_id or msg.header.frame_id == ''):
                 try:
-                    self._tf.waitForTransform(msg.header.frame_id, self.frame_id, rospy.Time(), rospy.Duration(10))
-                    data = [self._tf.transformPose(self.frame_id, pose) for pose in msg.poses]
-                except tf.Exception:
-                    rospy.logerr("TF Error")
+                    data = [self._tf.transform(pose, self.frame_id, timeout=Duration(seconds=10))
+                            for pose in msg.poses]
+                except tf2_ros.TransformException:
+                    self._node.get_logger().error("TF Error")
                     data = []
             else:
                 data = msg.poses
@@ -384,7 +410,7 @@ class NavView(QGraphicsView):
         self._colors.remove(path.color)
 
         path.cb = cb
-        path.sub = rospy.Subscriber(path.name, Path, path.cb)
+        path.sub = self._node.create_subscription(Path, path.name, path.cb, 10)
 
         self._paths[name] = path
 
@@ -397,22 +423,18 @@ class NavView(QGraphicsView):
 
             if not (msg.header.frame_id == self.frame_id or msg.header.frame_id == ''):
                 try:
-                    self._tf.waitForTransform(msg.header.frame_id, self.frame_id, rospy.Time(), rospy.Duration(10))
-                    points_stamped = []
+                    trans_pts = []
                     for pt in msg.polygon.points:
                         ps = PointStamped()
                         ps.header.frame_id = msg.header.frame_id
-                        ps.point.x = pt.x
-                        ps.point.y = pt.y
+                        ps.header.stamp = msg.header.stamp
+                        ps.point.x = float(pt.x)
+                        ps.point.y = float(pt.y)
 
-                        points_stamped.append(ps)
-
-                    trans_pts = []
-                    for pt in points_stamped:
-                        point = self._tf.transformPoint(self.frame_id, pt).point
+                        point = self._tf.transform(ps, self.frame_id, timeout=Duration(seconds=10)).point
                         trans_pts.append((point.x, point.y))
-                except tf.Exception:
-                    rospy.logerr("TF Error")
+                except tf2_ros.TransformException:
+                    self._node.get_logger().error("TF Error")
                     trans_pts = []
             else:
                 trans_pts = [(pt.x, pt.y) for pt in msg.polygon.points]
@@ -428,7 +450,7 @@ class NavView(QGraphicsView):
         self._colors.remove(poly.color)
 
         poly.cb = cb
-        poly.sub = rospy.Subscriber(poly.name, PolygonStamped, poly.cb)
+        poly.sub = self._node.create_subscription(PolygonStamped, poly.name, poly.cb, 10)
 
         self._polygons[name] = poly
 
@@ -436,24 +458,43 @@ class NavView(QGraphicsView):
         if not self._pose_mode:
             self._pose_mode = True
             self._goal_mode = False
-            self.setDragMode(QGraphicsView.NoDrag)
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
         elif self._pose_mode:
             self._pose_mode = False
-            self.setDragMode(QGraphicsView.ScrollHandDrag)
+            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
 
     def goal_mode(self):
         if not self._goal_mode:
             self._goal_mode = True
             self._pose_mode = False
-            self.setDragMode(QGraphicsView.NoDrag)
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
         elif self._goal_mode:
             self._goal_mode = False
-            self.setDragMode(QGraphicsView.ScrollHandDrag)
+            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+
+    @staticmethod
+    def _event_pos(e):
+        # QMouseEvent.x()/y() were removed in Qt6; use position() there.
+        try:
+            pos = e.position()
+        except AttributeError:
+            return e.x(), e.y()
+        return int(pos.x()), int(pos.y())
 
     def draw_position(self, e):
-        p = self.mapToScene(e.x(), e.y())
+        if self.drag_start is None:
+            # Release without a recorded press point (e.g. the mode was armed
+            # mid-drag); nothing to publish.
+            return None
+        p = self.mapToScene(*self._event_pos(e))
         v = (p.x() - self.drag_start[0], p.y() - self.drag_start[1])
         mag = sqrt(pow(v[0], 2) + pow(v[1], 2))
+        if mag == 0:
+            # A click without dragging carries no orientation; treat it as
+            # invalid and let the caller skip publishing. The mode stays armed
+            # so a stray click doesn't cancel the operation.
+            self.drag_start = None
+            return None
         v = (v[0]/mag, v[1]/mag)  # Normalize diff vector
         u = (-v[1], v[0])  # Project diff vector to mirrored map
 
@@ -481,19 +522,22 @@ class NavView(QGraphicsView):
 
     def mousePressEvent(self, e):
         if self._goal_mode or self._pose_mode:
-            p = self.mapToScene(e.x(), e.y())
+            p = self.mapToScene(*self._event_pos(e))
             self.drag_start = (p.x(), p.y())
         else:
             super(NavView, self).mousePressEvent(e)
 
     def mouseReleaseEvent(self, e):
         if self._goal_mode:
-            map_p, quat = self.draw_position(e)
+            result = self.draw_position(e)
+            if result is None:
+                return  # No drag direction; stay armed for another try
+            map_p, quat = result
             self.goal_mode()  # Disable goal_mode and enable dragging/scrolling again
 
             msg = PoseStamped()
             msg.header.frame_id = self.frame_id
-            msg.header.stamp = rospy.Time.now()
+            msg.header.stamp = self._node.get_clock().now().to_msg()
 
             msg.pose.position.x = map_p[0]
             msg.pose.position.y = map_p[1]
@@ -503,12 +547,15 @@ class NavView(QGraphicsView):
             self._goal_pub.publish(msg)
 
         elif self._pose_mode:
-            map_p, quat = self.draw_position(e)
+            result = self.draw_position(e)
+            if result is None:
+                return  # No drag direction; stay armed for another try
+            map_p, quat = result
             self.pose_mode()  # Disable pose_mode and enable dragging/scrolling again
 
             msg = PoseWithCovarianceStamped()
             msg.header.frame_id = self.frame_id
-            msg.header.stamp = rospy.Time.now()
+            msg.header.stamp = self._node.get_clock().now().to_msg()
 
             # ToDo: Is it ok to just ignore the covariance matrix here?
             msg.pose.pose.orientation.z = quat[2]
@@ -520,14 +567,14 @@ class NavView(QGraphicsView):
 
     def close(self):
         if self.map_sub:
-            self.map_sub.unregister()
+            self._node.destroy_subscription(self.map_sub)
         for p in self._paths.values():
             if p.sub:
-                p.sub.unregister()
+                self._node.destroy_subscription(p.sub)
 
         for p in self._polygons.values():
             if p.sub:
-                p.sub.unregister()
+                self._node.destroy_subscription(p.sub)
 
         super(NavView, self).close()
 
