@@ -2,6 +2,11 @@
 Changelog for package rqt_nav_view
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+1.0.0 (2026-06-02)
+------------------
+* ROS 2 port (`#14 <https://github.com/ros-visualization/rqt_nav_view/issues/14>`_)
+* Contributors: Alejandro Hernández Cordero
+
 0.5.8 (2025-05-05)
 ------------------
 * Bump cmake_minimum_required to avoid deprecation (`#11 <https://github.com/ros-visualization/rqt_nav_view/issues/11>`_)
